@@ -9,6 +9,7 @@ enough at this scale without extra locking (GIL covers simple dict reads).
 """
 
 import json
+import os
 import queue
 import sys
 import threading
@@ -28,7 +29,11 @@ from i18n import t
 OAUTH_TOKEN_URL = "https://console.anthropic.com/v1/oauth/token"
 OAUTH_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"  # same public client_id Claude Code CLI itself uses
 
-CLAUDE_HOME = Path.home() / ".claude"
+# CLAUDE_CONFIG_DIR is the same env var Claude Code CLI itself reads to pick
+# which account's config/credentials/logs to use — reusing it here means the
+# widget always tracks whichever account that shell session is pointed at,
+# instead of us inventing a separate switch.
+CLAUDE_HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude"))
 CACHE_PATH = CLAUDE_HOME / "usage-cache.json"
 CREDITS_CACHE_PATH = CLAUDE_HOME / "usage-credits-cache.json"
 STATE_PATH = CLAUDE_HOME / "usage-widget-state.json"
@@ -36,6 +41,22 @@ CREDENTIALS_PATH = CLAUDE_HOME / ".credentials.json"
 PROJECTS_DIR = CLAUDE_HOME / "projects"
 LOCK_PATH = CLAUDE_HOME / "usage-widget.lock"
 DEBUG_LOG_PATH = CLAUDE_HOME / "usage-widget-debug.log"
+
+# Lets two instances (e.g. personal + work) run side by side with a visibly
+# different tray icon/tooltip/notifications instead of looking identical.
+WIDGET_LABEL = os.environ.get("CLAUDE_USAGE_WIDGET_LABEL", "").strip()
+
+
+def _parse_hex_color(value: str | None, default: tuple) -> tuple:
+    if value:
+        candidate = value.strip().lstrip("#")
+        if len(candidate) == 6:
+            try:
+                return tuple(int(candidate[i:i + 2], 16) for i in (0, 2, 4))
+            except ValueError:
+                pass
+    return default
+
 
 FAST_INTERVAL_SECONDS = 20
 COST_RESCAN_EVERY_N_TICKS = 15  # ~5 min at a 20s tick
@@ -48,7 +69,7 @@ GREEN = (34, 197, 94)
 YELLOW = (234, 179, 8)
 RED = (239, 68, 68)
 GRAY = (110, 110, 110)
-CLAUDE_ORANGE = (218, 119, 86)  # #DA7756, Claude's brand color
+CLAUDE_ORANGE = _parse_hex_color(os.environ.get("CLAUDE_USAGE_WIDGET_COLOR"), (218, 119, 86))  # default #DA7756, Claude's brand color
 BG_DARK = (38, 38, 36)  # #262624, warm dark gray matching Claude's dark theme
 CLAUDE_ORANGE_HEX = "#%02x%02x%02x" % CLAUDE_ORANGE
 BG_DARK_HEX = "#%02x%02x%02x" % BG_DARK
@@ -307,11 +328,15 @@ def _parse_credits(payload: dict) -> dict:
     exponent = used.get("exponent", 2)
     used_dollars = (amount_minor / (10 ** exponent)) if isinstance(amount_minor, (int, float)) else 0.0
 
-    cap = spend.get("cap")
+    # cap is nested as {"credits": {...}} or {"money": {...}} — not a flat
+    # {amount_minor, exponent} like `used` — found by testing against a real
+    # team-plan account, where a $30 credits cap actually exists.
+    cap = spend.get("cap") or {}
+    cap_amount = cap.get("credits") or cap.get("money")
     cap_dollars = None
-    if isinstance(cap, dict):
-        cap_minor = cap.get("amount_minor")
-        cap_exponent = cap.get("exponent", 2)
+    if isinstance(cap_amount, dict):
+        cap_minor = cap_amount.get("amount_minor")
+        cap_exponent = cap_amount.get("exponent", 2)
         if isinstance(cap_minor, (int, float)):
             cap_dollars = cap_minor / (10 ** cap_exponent)
 
@@ -481,11 +506,14 @@ def format_money(value: float) -> str:
     return formatted.replace(",", "\0").replace(".", ",").replace("\0", ".")
 
 
-def format_countdown(resets_at_iso: str | None) -> str:
+def format_countdown(resets_at_iso) -> str:
     if not resets_at_iso:
         return "—"
     try:
-        resets_at = datetime.fromisoformat(resets_at_iso.replace("Z", "+00:00"))
+        if isinstance(resets_at_iso, (int, float)):
+            resets_at = datetime.fromtimestamp(resets_at_iso, tz=timezone.utc)
+        else:
+            resets_at = datetime.fromisoformat(resets_at_iso.replace("Z", "+00:00"))
     except Exception:
         return "—"
     delta = resets_at - datetime.now(timezone.utc)
@@ -544,6 +572,16 @@ def draw_icon(five_hour_pct: float | None, seven_day_pct: float | None) -> Image
     return image
 
 
+def format_cr_value(credits: dict) -> str:
+    if not credits.get("enabled"):
+        return f"0,00 ({t('tooltip_disabled')})"
+    used_text = format_money(credits["used_dollars"])
+    cap_dollars = credits.get("cap_dollars")
+    if isinstance(cap_dollars, (int, float)):
+        return f"{used_text} / {format_money(cap_dollars)}"
+    return used_text
+
+
 def build_tooltip(data: dict) -> str:
     """Order requested: 5h, S (weekly), CEC$ (estimated), CR$ (real)."""
     five_hour = data["five_hour"]
@@ -553,12 +591,13 @@ def build_tooltip(data: dict) -> str:
     seven_pct = seven_day.get("used_percentage")
     five_text = f"{five_pct:.0f}%" if five_pct is not None else "—"
     seven_text = f"{seven_pct:.0f}%" if seven_pct is not None else "—"
-    cr_text = format_money(credits["used_dollars"]) if credits.get("enabled") else f"0,00 ({t('tooltip_disabled')})"
+    label_prefix = f"{WIDGET_LABEL} | " if WIDGET_LABEL else ""
     tooltip = (
+        f"{label_prefix}"
         f"{t('five_hour_label')}: {five_text} (reset {format_countdown(five_hour.get('resets_at'))}) | "
         f"{t('weekly_label')}: {seven_text} (reset {format_countdown(seven_day.get('resets_at'))}) | "
         f"CEC$: {format_money(data['monthly_cost_usd'])} | "
-        f"CR$: {cr_text}"
+        f"CR$: {format_cr_value(credits)}"
     )
     if data.get("auth_expired"):
         tooltip = t("tooltip_auth_expired") + " | " + tooltip
@@ -597,7 +636,8 @@ def check_thresholds(rate_limits: dict) -> None:
         for threshold in NOTIFY_THRESHOLDS:
             if pct >= threshold and threshold not in tracker["levels"]:
                 tracker["levels"].add(threshold)
-                notify(f"Claude Code — {label}", t("notify_message", pct=pct))
+                title = f"Claude Code ({WIDGET_LABEL}) — {label}" if WIDGET_LABEL else f"Claude Code — {label}"
+                notify(title, t("notify_message", pct=pct))
 
 
 # ---------------------------------------------------------------------------
@@ -693,10 +733,11 @@ class DetailPanel:
         with state_lock:
             snapshot = dict(latest)
         self.canvas.delete("all")
+        if WIDGET_LABEL:
+            self.canvas.create_text(110, 8, text=WIDGET_LABEL, fill=CLAUDE_ORANGE_HEX, font=("Segoe UI", 9, "bold"))
         self._draw_bar(snapshot["five_hour"], x0=40, label=t("five_hour_label"))
         self._draw_bar(snapshot["seven_day"], x0=130, label=t("weekly_label"))
         credits = snapshot["credits"]
-        cr_value = format_money(credits["used_dollars"]) if credits.get("enabled") else "0,00"
 
         self.canvas.create_text(
             110, 291,
@@ -710,7 +751,7 @@ class DetailPanel:
         )
         self.canvas.create_text(
             110, 326,
-            text=f"CR$: {cr_value}",
+            text=f"CR$: {format_cr_value(credits)}",
             fill="white", font=("Segoe UI", 10),
         )
         self.canvas.create_text(
@@ -725,7 +766,7 @@ class DetailPanel:
 
     def _draw_bar(self, window: dict, x0: int, label: str) -> None:
         pct = window.get("used_percentage")
-        bar_top, bar_bottom, bar_width = 20, 241, 52
+        bar_top, bar_bottom, bar_width = 34, 241, 52  # top nudged down to leave room for the WIDGET_LABEL header
         x1 = x0 + bar_width
         self.canvas.create_rectangle(x0, bar_top, x1, bar_bottom, outline=CLAUDE_ORANGE_HEX, width=3, fill=BG_DARK_HEX)
         if pct:
@@ -768,7 +809,9 @@ def main() -> None:
         MenuItem(t("menu_details"), on_open_details, default=True),
         MenuItem(t("menu_quit"), on_quit),
     )
-    icon = Icon("claude-usage-widget", draw_icon(None, None), t("icon_initial_title"), menu)
+    icon_name = f"claude-usage-widget-{WIDGET_LABEL.lower()}" if WIDGET_LABEL else "claude-usage-widget"
+    initial_title = f"{WIDGET_LABEL} — {t('icon_initial_title')}" if WIDGET_LABEL else t("icon_initial_title")
+    icon = Icon(icon_name, draw_icon(None, None), initial_title, menu)
 
     worker = threading.Thread(target=refresh_loop, args=(icon, stop_event), daemon=True)
     worker.start()

@@ -122,9 +122,52 @@ rebuilt after code changes):**
 This produces `dist\claude-usage-widget.exe`. Create a shortcut to that file
 in the Startup folder the same way (or just drag it there in Explorer).
 
-Either way, only one instance runs at a time — if the widget is already
-running and something (you, or Windows Startup) tries to open it again, it
-just warns and exits instead of stacking up duplicate tray icons.
+Either way, only one instance runs at a time **per account** (see below) — if
+an instance for that same account is already running and something (you, or
+Windows Startup) tries to open it again, it just warns and exits instead of
+stacking up duplicate tray icons.
+
+## Tracking more than one account
+
+If you use more than one Claude account on the same PC (e.g. personal +
+work), one widget instance per account works out of the box — the same code,
+just pointed at a different account each time via environment variables. No
+code changes, no separate copies of the project.
+
+**How account isolation works**: Claude Code CLI itself supports the
+`CLAUDE_CONFIG_DIR` environment variable to keep an account's credentials,
+settings, and session logs in a completely separate folder (this is how you'd
+already be switching between accounts without constantly logging in and out).
+This widget reads that same variable — every file it touches (`CACHE_PATH`,
+`CREDENTIALS_PATH`, `PROJECTS_DIR`, the lock file, the debug log) is derived
+from it, so pointing two instances at two different `CLAUDE_CONFIG_DIR`
+folders gives each one its own fully independent state, automatically.
+
+Three environment variables control an instance:
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `CLAUDE_CONFIG_DIR` | Which account's config/credentials/logs to read | `~/.claude` |
+| `CLAUDE_USAGE_WIDGET_LABEL` | Text shown in the tooltip, panel header, and notification titles | *(none)* |
+| `CLAUDE_USAGE_WIDGET_COLOR` | Hex color for the bar borders, so two tray icons don't look identical | `#DA7756` (Claude orange) |
+
+Two ready-made launchers do this for a personal + work setup:
+
+- **`run_personal.bat`** — default account (`~/.claude`), labeled "Personal".
+- **`run_work.bat`** — set `CLAUDE_CONFIG_DIR` to a second account's folder
+  (edit the path inside the file to match yours), labeled "Work", with a
+  different border color.
+
+Run both (or double-click both) and you get two independent tray icons, each
+showing that account's real 5h/weekly/CEC$/CR$. To have both start
+automatically, put a shortcut to *each* `.bat` file in the Startup folder
+(same `shell:startup` folder from the section above) instead of a single
+shortcut straight to `tray_widget.py`.
+
+If your other account is only ever used via `claude` with `CLAUDE_CONFIG_DIR`
+set (no separate app/browser session), that's all you need — this widget
+already covers the "5h/weekly quota is combined across every client for that
+account" case the same way it does for the default one.
 
 ## Usage
 
@@ -181,7 +224,7 @@ yours. Two ways to hand it off:
   updated easily): `git init` this folder — the `.gitignore` already guards
   against a credentials file being committed by accident.
 
-## State files (all under `~/.claude/`, none of them need to be versioned)
+## State files (all under `~/.claude/` — or whichever `CLAUDE_CONFIG_DIR` is active — none of them need to be versioned)
 
 - `usage-cache.json` — last known quota data (statusline or fallback).
 - `usage-credits-cache.json` — last known real usage-credits data (CR$).

@@ -11,18 +11,32 @@ Must never throw — a crash here would break Claude Code's own status line.
 """
 
 import json
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 from i18n import t
 
-CACHE_PATH = Path.home() / ".claude" / "usage-cache.json"
+# Same CLAUDE_CONFIG_DIR Claude Code itself uses to pick an account — when it
+# invokes this hook, the child process inherits that env var, so this writes
+# to the cache belonging to whichever account is actually running.
+CLAUDE_HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude"))
+CACHE_PATH = CLAUDE_HOME / "usage-cache.json"
 
 
 def _pct(window: dict) -> str:
     value = window.get("used_percentage")
     return f"{value:.0f}%" if isinstance(value, (int, float)) else "?"
+
+
+def _normalize_resets_at(value):
+    """Claude Code's stdin payload sends resets_at as Unix epoch seconds, but
+    the fallback API sends an ISO 8601 string — normalize to ISO here so the
+    rest of the app only ever has to deal with one format."""
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(value, tz=timezone.utc).isoformat()
+    return value
 
 
 def main() -> None:
@@ -41,11 +55,11 @@ def main() -> None:
             "written_at": datetime.now(timezone.utc).isoformat(),
             "five_hour": {
                 "used_percentage": five_hour.get("used_percentage"),
-                "resets_at": five_hour.get("resets_at"),
+                "resets_at": _normalize_resets_at(five_hour.get("resets_at")),
             },
             "seven_day": {
                 "used_percentage": seven_day.get("used_percentage"),
-                "resets_at": seven_day.get("resets_at"),
+                "resets_at": _normalize_resets_at(seven_day.get("resets_at")),
             },
         }
         try:
