@@ -127,6 +127,16 @@ an instance for that same account is already running and something (you, or
 Windows Startup) tries to open it again, it just warns and exits instead of
 stacking up duplicate tray icons.
 
+## Restarting it
+
+If the tray icon disappears (this can happen after the PC sleeps/wakes for a
+long stretch, or if `explorer.exe` restarts — the process itself is usually
+still alive, just orphaned from the notification area) or you just want to
+force a clean reload, run `restart_widgets.bat`. It stops only the widget's
+own processes (matched by command line, so it won't touch anything else
+Python-related you have running) and starts every `run_*.bat` in the folder
+back up.
+
 ## Tracking more than one account
 
 If you use more than one Claude account on the same PC (e.g. personal +
