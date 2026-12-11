@@ -161,12 +161,12 @@ Three environment variables control an instance:
 | `CLAUDE_USAGE_WIDGET_LABEL` | Text shown in the tooltip, panel header, and notification titles | *(none)* |
 | `CLAUDE_USAGE_WIDGET_COLOR` | Hex color for the bar borders, so two tray icons don't look identical | `#DA7756` (Claude orange) |
 
-Two ready-made launchers do this for a personal + work setup:
+Two ready-made launchers do this for a personal + work setup. Each sets
+`CLAUDE_CONFIG_DIR` explicitly (edit the paths inside to match yours):
 
-- **`run_personal.bat`** — default account (`~/.claude`), labeled "Personal".
-- **`run_work.bat`** — set `CLAUDE_CONFIG_DIR` to a second account's folder
-  (edit the path inside the file to match yours), labeled "Work", with a
-  different border color.
+- **`run_personal.bat`** — `~/.claude-personal`, labeled "Personal".
+- **`run_work.bat`** — `~/.claude`, labeled "Work", with a different border
+  color.
 
 Run both (or double-click both) and you get two independent tray icons, each
 showing that account's real 5h/weekly/CEC$/CR$. To have both start
